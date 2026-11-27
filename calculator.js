@@ -1,278 +1,1163 @@
-document.addEventListener('DOMContentLoaded', function() {
+document.addEventListener('DOMContentLoaded', function () {
+
+    // =========================================================
+    // 1. НАЛАШТУВАННЯ ТА DOM-ЕЛЕМЕНТИ
+    // =========================================================
+
     const form = document.getElementById('customsDutyForm');
     const resultDiv = document.getElementById('result');
     const additionalQuestions = document.getElementById('additionalQuestions');
-    const stayedOver24hGroup = document.getElementById('stayedOver24hGroup');
+
+    const valueInput = document.getElementById('value');
+    const currencySelect = document.getElementById('currency');
+    const weightInput = document.getElementById('weight');
+
+    const isFirstEntryGroup = document.getElementById('isFirstEntryGroup');
     const entryFrequencyGroup = document.getElementById('entryFrequencyGroup');
-    const stayedOver24hInputs = document.querySelectorAll('input[name="stayedOver24h"]');
-    const entryFrequencyInputs = document.querySelectorAll('input[name="entryFrequency"]');
-    
-    const clearButton = document.createElement('button');
-    clearButton.textContent = 'Очистити форму';
-    clearButton.type = 'button';
-    clearButton.style.marginTop = '10px';
-    form.appendChild(clearButton);
+    const stayedLessThan24hGroup = document.getElementById('stayedLessThan24hGroup');
 
-    const DUTY_RATE = 0.1;
-    const VAT_RATE = 0.2;
-    
-    let exchangeRates = { 'UAH': 1 }; 
+    const RATE_CACHE_KEY = 'customsCalculatorNBURates';
+    const NBU_API_URL =
+        'https://bank.gov.ua/NBUStatService/v1/statdirectory/exchange?json';
 
-    fetchNBURates();
+    const DUTY_RATE = 0.10;
+    const VAT_RATE = 0.20;
 
-    document.querySelectorAll('input[name="entryType"], input[name="isFirstEntry"]').forEach(radio => {
-        radio.addEventListener('change', updateFormVisibility);
-    });
+    const AIR_LIMIT_EUR = 1000;
+    const LAND_LIMIT_EUR = 500;
+    const LAND_LIMIT_KG = 50;
+    const VAT_SPECIAL_LIMIT_EUR = 50;
+    const BUSINESS_CLEARANCE_LIMIT_EUR = 10000;
 
-    clearButton.addEventListener('click', clearForm);
+    let nbuRates = null;
+    let rateSource = 'none'; // live | cache | none
+    let rateDate = null;
+    let rateRequestInProgress = false;
+
+    // Зберігаємо відповіді користувача, які тимчасово
+    // замінюються примусовими значеннями.
+    let savedAnswers = null;
+
+
+    // =========================================================
+    // 2. ДОПОМІЖНІ ФУНКЦІЇ
+    // =========================================================
+
+    function roundToCents(amount) {
+        return Math.round((amount + Number.EPSILON) * 100) / 100;
+    }
+
+    function formatMoney(amount, currency = 'UAH') {
+        return new Intl.NumberFormat('uk-UA', {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2
+        }).format(amount) + ' ' + currency;
+    }
+
+    function formatNumber(number, digits = 2) {
+        return new Intl.NumberFormat('uk-UA', {
+            minimumFractionDigits: digits,
+            maximumFractionDigits: digits
+        }).format(number);
+    }
+
+    function getNumericValue(element) {
+        if (!element) return NaN;
+
+        const normalized = String(element.value)
+            .trim()
+            .replace(/\s/g, '')
+            .replace(',', '.');
+
+        return normalized === '' ? NaN : Number(normalized);
+    }
+
+    function getRadioValue(name) {
+        const selected = form.querySelector(
+            `input[name="${name}"]:checked`
+        );
+
+        return selected ? selected.value : null;
+    }
+
+    function setRadioValue(name, value) {
+        const radios = form.querySelectorAll(
+            `input[name="${name}"]`
+        );
+
+        radios.forEach(radio => {
+            radio.checked = radio.value === value;
+        });
+    }
+
+    function setRadioDisabled(name, disabled) {
+        const radios = form.querySelectorAll(
+            `input[name="${name}"]`
+        );
+
+        radios.forEach(radio => {
+            radio.disabled = disabled;
+        });
+    }
+
+    function isAirEntry() {
+        const entryType = getRadioValue('entryType');
+
+        return ['air', 'aviation', 'plane'].includes(
+            String(entryType || '').toLowerCase()
+        );
+    }
+
+    function showElement(element, visible) {
+        if (element) {
+            element.style.display = visible ? '' : 'none';
+        }
+    }
+
+    function getSelectedRate(currencyCode) {
+        // Курс гривні до гривні.
+        if (currencyCode === 'UAH') {
+            return 1;
+        }
+
+        return nbuRates && nbuRates[currencyCode]
+            ? nbuRates[currencyCode].rate
+            : null;
+    }
+
+    function getValueInEur(value, currency) {
+        const eurRate = getSelectedRate('EUR');
+
+        if (!Number.isFinite(value) || value <= 0) {
+            return null;
+        }
+
+        if (currency === 'EUR') {
+            return value;
+        }
+
+        if (!eurRate) {
+            return null;
+        }
+
+        if (currency === 'UAH') {
+            return value / eurRate;
+        }
+
+        const currencyRate = getSelectedRate(currency);
+
+        if (!currencyRate) {
+            return null;
+        }
+
+        return value * currencyRate / eurRate;
+    }
+
+
+    // =========================================================
+    // 3. КЕШУВАННЯ КУРСІВ НБУ
+    // =========================================================
+
+    function validateRatesObject(data) {
+        if (
+            !data ||
+            typeof data !== 'object' ||
+            !data.rates ||
+            typeof data.rates !== 'object'
+        ) {
+            return false;
+        }
+
+        if (
+            !data.rates.EUR ||
+            typeof data.rates.EUR.rate !== 'number' ||
+            !Number.isFinite(data.rates.EUR.rate) ||
+            data.rates.EUR.rate <= 0
+        ) {
+            return false;
+        }
+
+        for (const [code, item] of Object.entries(data.rates)) {
+            if (
+                !/^[A-Z]{3}$/.test(code) ||
+                !item ||
+                typeof item.rate !== 'number' ||
+                !Number.isFinite(item.rate) ||
+                item.rate <= 0
+            ) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    function loadCachedRates() {
+        try {
+            const cached = localStorage.getItem(RATE_CACHE_KEY);
+
+            if (!cached) return false;
+
+            const parsed = JSON.parse(cached);
+
+            if (!validateRatesObject(parsed)) {
+                return false;
+            }
+
+            nbuRates = parsed.rates;
+            rateDate = parsed.rateDate || null;
+            rateSource = 'cache';
+
+            return true;
+
+        } catch (error) {
+            console.warn(
+                'Не вдалося прочитати кеш курсів НБУ:',
+                error
+            );
+
+            return false;
+        }
+    }
+
+    function saveRatesToCache(rates, date) {
+        try {
+            const cacheData = {
+                savedAt: new Date().toISOString(),
+                rateDate: date,
+                rates: rates
+            };
+
+            localStorage.setItem(
+                RATE_CACHE_KEY,
+                JSON.stringify(cacheData)
+            );
+
+        } catch (error) {
+            console.warn(
+                'Не вдалося зберегти курси НБУ:',
+                error
+            );
+        }
+    }
 
     async function fetchNBURates() {
+        if (rateRequestInProgress) return;
+
+        rateRequestInProgress = true;
+
         try {
-            const response = await fetch('https://bank.gov.ua/NBUStatService/v1/statdirectory/exchange?json');
-            if (response.ok) {
-                const data = await response.json();
-                data.forEach(item => {
-                    exchangeRates[item.cc] = item.rate;
-                });
-                console.log('Курси НБУ успішно завантажено. Курс EUR:', exchangeRates['EUR']);
-            } else {
-                console.error('Помилка сервера НБУ при завантаженні курсів.');
+            const response = await fetch(NBU_API_URL, {
+                cache: 'no-store'
+            });
+
+            if (!response.ok) {
+                throw new Error('Помилка отримання курсів НБУ');
             }
+
+            const data = await response.json();
+
+            if (!Array.isArray(data) || data.length === 0) {
+                throw new Error('НБУ повернув порожній перелік курсів');
+            }
+
+            const freshRates = {};
+
+            data.forEach(item => {
+                if (
+                    item.cc &&
+                    typeof item.rate === 'number' &&
+                    Number.isFinite(item.rate) &&
+                    item.rate > 0
+                ) {
+                    freshRates[item.cc] = {
+                        rate: item.rate,
+                        exchangedate: item.exchangedate || null
+                    };
+                }
+            });
+
+            if (!freshRates.EUR) {
+                throw new Error(
+                    'У відповіді НБУ відсутній курс EUR'
+                );
+            }
+
+            nbuRates = freshRates;
+            rateDate = freshRates.EUR.exchangedate || null;
+            rateSource = 'live';
+
+            saveRatesToCache(nbuRates, rateDate);
+
+            updateRateInformation();
+            updateFormVisibility();
+            calculateDutyAndVAT();
+
         } catch (error) {
-            console.error('Не вдалося з\'єднатися з сервером НБУ:', error);
+            console.warn(
+                'Не вдалося отримати актуальні курси НБУ:',
+                error
+            );
+
+            if (nbuRates) {
+                rateSource = 'cache';
+            } else {
+                rateSource = 'none';
+            }
+
+            updateRateInformation();
+            updateFormVisibility();
+            calculateDutyAndVAT();
+
+        } finally {
+            rateRequestInProgress = false;
         }
     }
+
+
+    // =========================================================
+    // 4. ІНФОРМАЦІЯ ПРО КУРС НБУ
+    // =========================================================
+
+    function updateRateInformation() {
+        let rateInfo = document.getElementById('rateInformation');
+
+        if (!rateInfo && resultDiv) {
+            rateInfo = document.createElement('div');
+            rateInfo.id = 'rateInformation';
+            rateInfo.className = 'rate-information';
+
+            resultDiv.appendChild(rateInfo);
+        }
+
+        if (!rateInfo) return;
+
+        if (rateSource === 'live') {
+            rateInfo.textContent =
+                `Курси НБУ: ${rateDate || 'дата не зазначена'}. ` +
+                'Отримано з офіційного джерела НБУ.';
+
+        } else if (rateSource === 'cache') {
+            rateInfo.textContent =
+                `Використовується збережений курс НБУ від ` +
+                `${rateDate || 'невідомої дати'}. ` +
+                'Курс може бути застарілим.';
+
+        } else {
+            rateInfo.textContent =
+                'Курс НБУ наразі недоступний. ' +
+                'Розрахунок у гривнях неможливий.';
+        }
+    }
+
+
+    // =========================================================
+    // 5. СИНХРОНІЗАЦІЯ КРИТЕРІЇВ В'ЇЗДУ
+    // =========================================================
+
+    function synchronizeEntryCriteria() {
+        const isFirstEntry = getRadioValue('isFirstEntry');
+
+        if (isFirstEntry === 'no') {
+
+            // Зберігаємо відповіді користувача лише один раз,
+            // перед їх примусовою заміною.
+            if (savedAnswers === null) {
+                savedAnswers = {
+                    frequency: getRadioValue('entryFrequency'),
+                    stayed: getRadioValue('stayedLessThan24h')
+                };
+            }
+
+            // Повторний в'їзд протягом однієї доби
+            // автоматично означає більше одного в'їзду
+            // протягом 72 годин та перебування за кордоном
+            // менше 24 годин.
+
+            setRadioValue('entryFrequency', 'more');
+            setRadioValue('stayedLessThan24h', 'yes');
+
+            setRadioDisabled('entryFrequency', true);
+            setRadioDisabled('stayedLessThan24h', true);
+
+        } else {
+
+            // Після повернення до першого в'їзду
+            // відновлюємо попередні відповіді користувача.
+
+            if (savedAnswers !== null) {
+                setRadioValue(
+                    'entryFrequency',
+                    savedAnswers.frequency
+                );
+
+                setRadioValue(
+                    'stayedLessThan24h',
+                    savedAnswers.stayed
+                );
+
+                savedAnswers = null;
+            }
+
+            setRadioDisabled('entryFrequency', false);
+            setRadioDisabled('stayedLessThan24h', false);
+        }
+    }
+
+
+    // =========================================================
+    // 6. ВІДОБРАЖЕННЯ ПИТАНЬ
+    // =========================================================
 
     function updateFormVisibility() {
-        const entryType = document.querySelector('input[name="entryType"]:checked').value;
-        const isFirstEntry = document.querySelector('input[name="isFirstEntry"]:checked').value;
+        const airEntry = isAirEntry();
 
-        if (entryType === 'air') {
-            additionalQuestions.style.display = 'none';
-            setAndDisableAdditionalQuestions(true);
-        } else { // land
-            if (isFirstEntry === 'yes') {
-                additionalQuestions.style.display = 'block';
-                stayedOver24hGroup.style.display = 'block';
-                entryFrequencyGroup.style.display = 'block';
-                setAndDisableAdditionalQuestions(false);
+        const value = getNumericValue(valueInput);
+        const weight = getNumericValue(weightInput);
+        const currency = currencySelect
+            ? currencySelect.value
+            : 'EUR';
+
+        const valueEur = getValueInEur(value, currency);
+
+        const comparisonValueEur = Number.isFinite(valueEur)
+            ? roundToCents(valueEur)
+            : NaN;
+
+        let criteriaRelevant = false;
+
+        if (Number.isFinite(comparisonValueEur)) {
+            if (airEntry) {
+                criteriaRelevant =
+                    comparisonValueEur <= AIR_LIMIT_EUR;
             } else {
-                additionalQuestions.style.display = 'none';
-                setAndDisableAdditionalQuestions(true);
+                criteriaRelevant =
+                    Number.isFinite(weight) &&
+                    weight > 0 &&
+                    comparisonValueEur <= LAND_LIMIT_EUR &&
+                    weight <= LAND_LIMIT_KG;
             }
         }
+
+        // Питання відображаються лише тоді,
+        // коли відповідні критерії можуть впливати на розрахунок.
+
+        showElement(additionalQuestions, criteriaRelevant);
+        showElement(isFirstEntryGroup, criteriaRelevant);
+
+        showElement(
+            entryFrequencyGroup,
+            criteriaRelevant && !airEntry
+        );
+
+        showElement(
+            stayedLessThan24hGroup,
+            criteriaRelevant && !airEntry
+        );
+
+        synchronizeEntryCriteria();
     }
 
-    function setAndDisableAdditionalQuestions(disable) {
-        stayedOver24hInputs.forEach(input => {
-            input.disabled = disable;
-            if (disable) {
-                input.checked = input.value === 'no';
+
+    // =========================================================
+    // 7. РОЗРАХУНОК ПОДАТКОВИХ БАЗ
+    // =========================================================
+
+    function calculateTaxBases(
+        valueEur,
+        comparisonValueEur,
+        weight,
+        airEntry
+    ) {
+        const isFirstEntry = getRadioValue('isFirstEntry');
+        const entryFrequency = getRadioValue('entryFrequency');
+        const stayedLessThan24h =
+            getRadioValue('stayedLessThan24h');
+
+        let dutyBaseEur = 0;
+        let pureVatBaseEur = 0;
+        let explanation = '';
+
+        // -----------------------------------------------------
+        // АВІАЦІЙНЕ ПЕРЕМІЩЕННЯ
+        // -----------------------------------------------------
+
+        if (airEntry) {
+
+            if (comparisonValueEur > AIR_LIMIT_EUR) {
+                const excess = Math.max(
+                    valueEur - AIR_LIMIT_EUR,
+                    0
+                );
+
+                dutyBaseEur = excess;
+                pureVatBaseEur = excess;
+
+                explanation =
+                    `Вартість товарів перевищує авіаційний ` +
+                    `неоподатковуваний ліміт 1 000 EUR ` +
+                    `на ${formatNumber(excess)} EUR. ` +
+                    `Мито та ПДВ нараховуються на суму перевищення.`;
+
+            } else if (isFirstEntry === 'no') {
+
+                dutyBaseEur = valueEur;
+                pureVatBaseEur = valueEur;
+
+                explanation =
+                    'Здійснюється повторний в’їзд протягом однієї доби. ' +
+                    'У межах авіаційного вартісного ліміту ' +
+                    'товари підлягають оподаткуванню відповідно ' +
+                    'до частини другої статті 374 МКУ.';
+
+            } else {
+
+                explanation =
+                    'Вартість товарів не перевищує авіаційний ' +
+                    'неоподатковуваний ліміт 1 000 EUR. ' +
+                    'Підстав для нарахування митних платежів немає.';
             }
-        });
 
-        entryFrequencyInputs.forEach(input => {
-            input.disabled = disable;
-            if (disable) {
-                input.checked = input.value === 'more';
+            return {
+                dutyBaseEur,
+                pureVatBaseEur,
+                explanation
+            };
+        }
+
+
+        // -----------------------------------------------------
+        // НАЗЕМНЕ / ВОДНЕ ПЕРЕМІЩЕННЯ
+        // -----------------------------------------------------
+
+        const valueExcess = Math.max(
+            valueEur - LAND_LIMIT_EUR,
+            0
+        );
+
+        const weightExcess = Math.max(
+            weight - LAND_LIMIT_KG,
+            0
+        );
+
+        const weightBasedValue = weight > 0
+            ? valueEur * (weightExcess / weight)
+            : 0;
+
+        const valueLimitExceeded =
+            comparisonValueEur > LAND_LIMIT_EUR;
+
+        const weightLimitExceeded =
+            weight > LAND_LIMIT_KG;
+
+
+        // -----------------------------------------------------
+        // 7.1. Перевищено хоча б один ліміт
+        // -----------------------------------------------------
+
+        if (valueLimitExceeded || weightLimitExceeded) {
+
+            // Методологічний підхід для одночасного
+            // перевищення вартісного та вагового критеріїв:
+            // обирається більша з двох величин.
+
+            const taxableExcess = Math.max(
+                valueExcess,
+                weightBasedValue
+            );
+
+            dutyBaseEur = taxableExcess;
+            pureVatBaseEur = taxableExcess;
+
+            if (valueLimitExceeded && weightLimitExceeded) {
+
+                explanation =
+                    `Перевищено обидва критерії: вартісний ` +
+                    `(500 EUR) та ваговий (50 кг). ` +
+                    `Для розрахунку використано більшу з двох ` +
+                    `розрахованих величин перевищення: ` +
+                    `${formatNumber(taxableExcess)} EUR.`;
+
+            } else if (valueLimitExceeded) {
+
+                explanation =
+                    `Фактурна вартість перевищує ліміт 500 EUR ` +
+                    `на ${formatNumber(valueExcess)} EUR. ` +
+                    `Оподатковується частина вартості понад ліміт.`;
+
+            } else {
+
+                explanation =
+                    `Вага товарів перевищує ліміт 50 кг ` +
+                    `на ${formatNumber(weightExcess)} кг. ` +
+                    `Вартість оподатковуваної частини ` +
+                    `визначена пропорційно до перевищення вагового ліміту.`;
             }
-        });
+
+            return {
+                dutyBaseEur,
+                pureVatBaseEur,
+                explanation
+            };
+        }
+
+
+        // -----------------------------------------------------
+        // 7.2. Вартість та вага в межах лімітів
+        // -----------------------------------------------------
+
+        // Повторний в'їзд протягом однієї доби:
+        // мито 10% на всю фактурну вартість.
+
+        if (isFirstEntry === 'no') {
+            dutyBaseEur = valueEur;
+        }
+
+        // Спеціальна база ПДВ:
+        // частина вартості понад 50 EUR,
+        // якщо перебування за кордоном менше 24 годин
+        // або в'їзд частіше одного разу протягом 72 годин.
+
+        const specialVatCondition =
+            stayedLessThan24h === 'yes' ||
+            entryFrequency === 'more';
+
+        if (specialVatCondition) {
+
+            pureVatBaseEur = Math.max(
+                valueEur - VAT_SPECIAL_LIMIT_EUR,
+                0
+            );
+
+            if (isFirstEntry === 'no') {
+                explanation =
+                    'Повторний в’їзд протягом однієї доби. ' +
+                    'Мито нараховується на всю фактурну вартість, ' +
+                    'а база ПДВ визначається з урахуванням мита.';
+            } else if (stayedLessThan24h === 'yes') {
+                explanation =
+                    'Вартість і вага товарів перебувають у межах ' +
+                    'неоподатковуваних норм. Однак перебування ' +
+                    'за межами України було менше 24 годин, ' +
+                    'тому ПДВ нараховується на частину вартості понад 50 EUR.';
+            } else {
+                explanation =
+                    'Вартість і вага товарів перебувають у межах ' +
+                    'неоподатковуваних норм. Однак в' +
+                    'їзд відбувається частіше одного разу протягом 72 годин, ' +
+                    'тому ПДВ нараховується на частину вартості понад 50 EUR.';
+            }
+
+        } else {
+
+            explanation =
+                'Вартість і вага товарів перебувають у межах ' +
+                'неоподатковуваних норм. Перебування за кордоном ' +
+                'та частота в’їзду не створюють підстав для ' +
+                'нарахування митних платежів.';
+        }
+
+        return {
+            dutyBaseEur,
+            pureVatBaseEur,
+            explanation
+        };
     }
 
-    function clearForm() {
-        form.reset();
-        resultDiv.classList.add('hidden');
-        updateFormVisibility();
-    }
 
-    form.addEventListener('submit', function(e) {
-        e.preventDefault();
-        calculateDutyAndVAT();
-    });
+    // =========================================================
+    // 8. РОЗРАХУНОК МИТА ТА ПДВ
+    // =========================================================
 
     function calculateDutyAndVAT() {
-        const originalValue = parseFloat(document.getElementById('value').value);
-        const selectedCurrency = document.getElementById('currency').value;
-        const weight = parseFloat(document.getElementById('weight').value);
-        const entryType = document.querySelector('input[name="entryType"]:checked').value;
-        const isFirstEntry = document.querySelector('input[name="isFirstEntry"]:checked').value;
-        const stayedOver24h = document.querySelector('input[name="stayedOver24h"]:checked').value;
-        const entryFrequency = document.querySelector('input[name="entryFrequency"]:checked').value;
+        if (!form || !resultDiv) return;
 
-        if (isNaN(originalValue) || isNaN(weight) || originalValue < 0 || weight < 0) {
-            alert("Будь ласка, введіть коректні додатні значення для вартості та ваги товарів.");
+        const value = getNumericValue(valueInput);
+
+        const currency = currencySelect
+            ? currencySelect.value
+            : 'EUR';
+
+        const weight = getNumericValue(weightInput);
+        const airEntry = isAirEntry();
+
+        if (!Number.isFinite(value) || value <= 0) {
+            resultDiv.innerHTML = '';
+            updateRateInformation();
             return;
         }
 
-        let valueInEur = originalValue;
-        
-        if (selectedCurrency !== 'EUR') {
-            if (!exchangeRates['EUR'] || (!exchangeRates[selectedCurrency] && selectedCurrency !== 'UAH')) {
-                alert("Курси валют ще завантажуються або наразі недоступні. Будь ласка, зачекайте секунду або введіть суму одразу в Євро.");
-                return;
-            }
-            
-            const valueInUah = originalValue * exchangeRates[selectedCurrency];
-            valueInEur = valueInUah / exchangeRates['EUR'];
-        }
+        if (
+            !airEntry &&
+            (!Number.isFinite(weight) || weight <= 0)
+        ) {
+            resultDiv.innerHTML =
+                '<p class="error">Для наземного або водного переміщення ' +
+                'необхідно вказати вагу товарів більше нуля.</p>';
 
-        if (valueInEur > 10000) {
-            alert(`Еквівалент вартості перевищує 10000 євро (${valueInEur.toFixed(2)} EUR). Такі товари підлягають письмовому декларуванню у порядку, передбаченому для підприємств.`);
+            updateRateInformation();
             return;
         }
 
-        // Отримуємо бази згідно з роз'ясненнями ДМСУ
-        const { dutyBase, pureVatBase, explanation } = calculateTaxBases(valueInEur, weight, entryType, isFirstEntry, stayedOver24h, entryFrequency);
-        
-        const duty = dutyBase * DUTY_RATE;
-        let vat = 0;
-        let finalVatBase = 0;
+        const valueEur = getValueInEur(value, currency);
 
-        // Згідно з ПКУ, нараховане мито додається до бази ПДВ
-        if (pureVatBase > 0) {
-            finalVatBase = pureVatBase + duty;
-            vat = finalVatBase * VAT_RATE;
-        }
-        
-        const totalPaymentEur = duty + vat;
+        if (
+            !Number.isFinite(valueEur) ||
+            valueEur <= 0
+        ) {
+            resultDiv.innerHTML =
+                '<p class="error">Неможливо визначити фактурну вартість ' +
+                'у євро. Перевірте введені дані та доступність курсів НБУ.</p>';
 
-        displayResults(originalValue, selectedCurrency, valueInEur, dutyBase, duty, finalVatBase, vat, totalPaymentEur, explanation);
-    }
-
-    function calculateTaxBases(value, weight, entryType, isFirstEntry, stayedOver24h, entryFrequency) {
-        let dutyBase = 0;
-        let pureVatBase = 0;
-        let explanation = "";
-
-        if (entryType === "air") {
-            if (isFirstEntry === "yes") {
-                if (value <= 1000) {
-                    dutyBase = 0;
-                    pureVatBase = 0;
-                    explanation = "АВІА: Перший в'їзд за добу (вартість до 1000 євро) — мито та ПДВ не нараховуються.";
-                } else {
-                    dutyBase = value - 1000;
-                    pureVatBase = value - 1000;
-                    explanation = "АВІА: Перший в'їзд за добу з вартістю понад 1000 євро — мито та ПДВ нараховуються на суму перевищення.";
-                }
-            } else {
-                dutyBase = value;
-                pureVatBase = value;
-                explanation = "АВІА: В'їзд частіше одного разу на добу — мито та ПДВ нараховуються на повну вартість товарів.";
-            }
-        } else { // Land / Water
-            const weightExcess = Math.max(weight - 50, 0);
-            const weightProportion = weight > 0 ? (weightExcess / weight) : 0;
-            const weightBasedValue = value * weightProportion;
-
-            if (isFirstEntry === "yes") {
-                // МИТО (ч. 1 ст. 374 МКУ): Перший в'їзд за добу -> Ліміт 500 EUR / 50 кг
-                const valueExcessDuty = Math.max(value - 500, 0);
-                dutyBase = Math.max(valueExcessDuty, weightBasedValue);
-
-                if (stayedOver24h === "yes" && entryFrequency === "less") {
-                    // ПДВ (п. 191.2.3 ПКУ): Умови 24/72 виконано -> Ліміт ПДВ 500 EUR
-                    pureVatBase = dutyBase;
-                    if (dutyBase === 0) {
-                        explanation = "Виконано всі умови (в'їзд рідше 1 разу/добу, відсутність > 24 год, рідше 1 разу/72 год). Товар до 500 євро та 50 кг звільнено від мита та ПДВ.";
-                    } else {
-                        explanation = "Виконано всі умови. Мито та ПДВ нараховуються на перевищення ліміту 500 євро або пропорцію ваги понад 50 кг.";
-                    }
-                } else {
-                    // ПДВ (п. 191.2.3 ПКУ): Перебування < 24 год або частий в'їзд -> Ліміт ПДВ знижується до 50 EUR
-                    const valueExcessVAT = Math.max(value - 50, 0);
-                    pureVatBase = Math.max(valueExcessVAT, weightBasedValue);
-                    
-                    explanation = "В'їзд рідше 1 разу за добу (мито розраховано від ліміту 500 євро згідно з ст. 374 МКУ). Проте через перебування за кордоном менше 24 годин або частий в'їзд, згідно з п. 191.2.3 ПКУ ліміт ПДВ знижено до 50 євро.";
-                }
-            } else {
-                // МИТО (ч. 2 ст. 374 МКУ): В'їзд частіше 1 разу за добу -> Мито на ПОВНУ вартість
-                dutyBase = value; 
-                
-                // ПДВ: оскільки в'їзд частіше 1 разу за добу, особа була за кордоном < 24 год -> Ліміт ПДВ 50 EUR
-                const valueExcessVAT = Math.max(value - 50, 0);
-                pureVatBase = Math.max(valueExcessVAT, weightBasedValue);
-
-                explanation = "В'їзд частіше 1 разу за добу (ч. 2 ст. 374 МКУ): мито нараховується на ПОВНУ вартість (10%). ПДВ нараховується на вартість понад 50 євро з урахуванням нарахованого мита (п. 191.2.3 ПКУ).";
-            }
+            updateRateInformation();
+            return;
         }
 
-        return { dutyBase, pureVatBase, explanation };
-    }
+        // Округлення використовується для порівняння з порогами.
+        // Точне valueEur зберігається для обчислення податкових баз.
 
-    function displayResults(originalValue, currency, valueInEur, dutyBase, duty, vatBase, vat, totalPaymentEur, explanation) {
-        const eurRate = exchangeRates['EUR'];
-        
-        let conversionHtml = '';
-        if (currency !== 'EUR') {
-            conversionHtml = `<p style="color: #555; font-size: 0.9em; margin-bottom: 15px;">
-                <em>Введено: ${originalValue.toFixed(2)} ${currency} ≈ <strong>${valueInEur.toFixed(2)} EUR</strong> 
-                (Крос-курс НБУ)</em>
-            </p>`;
-        } else {
-            conversionHtml = `<p style="margin-bottom: 15px;">Заявлена вартість: <strong>${valueInEur.toFixed(2)} EUR</strong></p>`;
-        }
+        const comparisonValueEur = roundToCents(valueEur);
 
-        let uahBreakdownHtml = '';
-        if (eurRate) {
-            const dutyBaseUah = dutyBase * eurRate;
-            const dutyUah = duty * eurRate;
-            const vatBaseUah = vatBase * eurRate;
-            const vatUah = vat * eurRate;
-            const totalUah = totalPaymentEur * eurRate;
+        // -----------------------------------------------------
+        // 8.1. Понад 10 000 EUR
+        // -----------------------------------------------------
 
-            uahBreakdownHtml = `
-                <div style="background-color: #f8f9fa; padding: 12px; border-radius: 6px; border: 1px solid #e9ecef; margin: 10px 0; font-size: 0.95em;">
-                    <p style="margin: 3px 0;"><strong>У гривнях за курсом НБУ станом на сьогодні (${eurRate.toFixed(4)} грн/EUR):</strong></p>
-                    <p style="margin: 3px 0;">• Основа мита: <strong>${dutyBaseUah.toFixed(2)} грн</strong> → Мито (10%): <strong>${dutyUah.toFixed(2)} грн</strong></p>
-                    <p style="margin: 3px 0;">• Основа ПДВ: <strong>${vatBaseUah.toFixed(2)} грн</strong> → ПДВ (20%): <strong>${vatUah.toFixed(2)} грн</strong></p>
-                </div>
-                <div style="background-color: #e6f7ff; padding: 10px; border-left: 4px solid #1890ff; margin: 15px 0;">
-                    <p style="margin: 0; font-size: 1.1em;"><strong>До сплати в гривнях: ₴ ${totalUah.toFixed(2)}</strong></p>
+        if (
+            comparisonValueEur >
+            BUSINESS_CLEARANCE_LIMIT_EUR
+        ) {
+            resultDiv.classList.remove('hidden');
+
+            resultDiv.innerHTML = `
+                <div class="result-warning">
+                    <h3>
+                        Потрібне оформлення за правилами для підприємств
+                    </h3>
+
+                    <p>
+                        Фактурна вартість товарів перевищує 10 000 EUR.
+                        Цей калькулятор не призначений для такого випадку.
+                    </p>
+
+                    <p>
+                        Митне оформлення здійснюється за правилами,
+                        передбаченими для підприємств, із застосуванням
+                        відповідних ставок ввізного мита та ПДВ.
+                    </p>
+
+                    <p>
+                        Фактурна вартість:
+                        <strong>${formatNumber(valueEur)} EUR</strong>.
+                    </p>
                 </div>
             `;
-        } else {
-            uahBreakdownHtml = `<p style="color: #d9363e; font-size: 0.9em;"><em>Не вдалося завантажити актуальний курс НБУ. Конвертація в гривню недоступна.</em></p>`;
+
+            updateRateInformation();
+            return;
         }
 
-        resultDiv.innerHTML = `
-            <h3>Результат розрахунку:</h3>
-            ${conversionHtml}
-            <p>База оподаткування митом: ${dutyBase.toFixed(2)} EUR</p>
-            <p>Мито (10%): ${duty.toFixed(2)} EUR</p>
-            <hr style="border: 0; border-top: 1px solid #eee; margin: 10px 0;">
-            <p>База оподаткування ПДВ <em>(вкл. мито)</em>: ${vatBase.toFixed(2)} EUR</p>
-            <p>ПДВ (20%): ${vat.toFixed(2)} EUR</p>
-            <hr style="border: 0; border-top: 1px solid #ccc; margin: 15px 0;">
-            <p style="font-size: 1.1em;"><strong>Загальна сума платежів: ${totalPaymentEur.toFixed(2)} EUR</strong></p>
-            ${uahBreakdownHtml}
-<!-- Закоментовано, щоб не виводити пояснення: -->
-            ${/* 
-            <p style="background-color: #fffbe6; padding: 10px; border-left: 4px solid #faad14; font-size: 0.9em; margin-top: 15px;">
-                <em><strong>Пояснення:</strong> ${explanation}</em>
-            </p>
-            */ ''}
-        `;
+        // -----------------------------------------------------
+        // 8.2. Податкові бази
+        // -----------------------------------------------------
+
+        const taxBases = calculateTaxBases(
+            valueEur,
+            comparisonValueEur,
+            weight,
+            airEntry
+        );
+
+        const {
+            dutyBaseEur,
+            pureVatBaseEur,
+            explanation
+        } = taxBases;
+
+        // -----------------------------------------------------
+        // 8.3. Розрахунок у гривнях
+        // -----------------------------------------------------
+
+        const eurRate = getSelectedRate('EUR');
+
+        let dutyBaseUah = null;
+        let pureVatBaseUah = null;
+        let vatBaseUah = null;
+
+        let dutyUah = null;
+        let vatUah = null;
+        let totalPaymentUah = null;
+
+        if (eurRate) {
+
+            // Податкові бази конвертуються у гривні
+            // без попереднього округлення EUR-баз.
+
+            dutyBaseUah = dutyBaseEur * eurRate;
+            pureVatBaseUah = pureVatBaseEur * eurRate;
+
+            // Окреме округлення мита до копійок.
+
+            dutyUah = roundToCents(
+                dutyBaseUah * DUTY_RATE
+            );
+
+            // База ПДВ включає нараховане мито.
+
+            vatBaseUah = pureVatBaseUah + dutyUah;
+
+            // Окреме округлення ПДВ до копійок.
+
+            vatUah = roundToCents(
+                vatBaseUah * VAT_RATE
+            );
+
+            // Загальна сума — сума двох округлених платежів.
+
+            totalPaymentUah = dutyUah + vatUah;
+        }
+
+        // -----------------------------------------------------
+        // 8.4. Довідковий розрахунок у EUR
+        // -----------------------------------------------------
+
+        let dutyEur = null;
+        let vatEur = null;
+        let totalPaymentEur = null;
+
+        if (currency === 'EUR' || eurRate) {
+
+            dutyEur = roundToCents(
+                dutyBaseEur * DUTY_RATE
+            );
+
+            const vatBaseEur = pureVatBaseEur + dutyEur;
+
+            vatEur = roundToCents(
+                vatBaseEur * VAT_RATE
+            );
+
+            totalPaymentEur = dutyEur + vatEur;
+        }
+
+        // -----------------------------------------------------
+        // 8.5. Відображення
+        // -----------------------------------------------------
+
+        displayResults({
+            valueEur,
+            weight,
+            airEntry,
+            dutyBaseEur,
+            pureVatBaseEur,
+            explanation,
+            dutyBaseUah,
+            pureVatBaseUah,
+            vatBaseUah,
+            dutyUah,
+            vatUah,
+            totalPaymentUah,
+            dutyEur,
+            vatEur,
+            totalPaymentEur
+        });
+
+        updateRateInformation();
+    }
+
+
+    // =========================================================
+    // 9. ВІДОБРАЖЕННЯ РЕЗУЛЬТАТІВ
+    // =========================================================
+
+    function displayResults(data) {
+
+        const {
+            valueEur,
+            weight,
+            airEntry,
+            dutyBaseEur,
+            pureVatBaseEur,
+            explanation,
+            vatBaseUah,
+            dutyUah,
+            vatUah,
+            totalPaymentUah,
+            dutyEur,
+            vatEur,
+            totalPaymentEur
+        } = data;
 
         resultDiv.classList.remove('hidden');
-        resultDiv.style.opacity = '0';
-        setTimeout(() => {
-            resultDiv.style.transition = 'opacity 0.5s ease-in-out';
-            resultDiv.style.opacity = '1';
-        }, 10);
-    }
-    // Реєстрація Service Worker для PWA
-if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./pwabuilder-sw.js')
-      .then(reg => {
-        console.log('Service Worker успішно зареєстровано!', reg);
-      })
-      .catch(err => {
-        console.log('Помилка реєстрації Service Worker:', err);
-      });
-  });
-}
 
+        let html = `
+            <div class="calculation-result">
+
+                <h3>Результат розрахунку</h3>
+
+                <p>
+                    Фактурна вартість:
+                    <strong>${formatNumber(valueEur)} EUR</strong>
+                </p>
+
+                <p>
+                    Спосіб переміщення:
+                    <strong>
+                        ${airEntry
+                            ? 'авіаційний'
+                            : 'наземний / водний'}
+                    </strong>
+                </p>
+        `;
+
+        if (!airEntry) {
+            html += `
+                <p>
+                    Вага товарів:
+                    <strong>${formatNumber(weight)} кг</strong>
+                </p>
+            `;
+        }
+
+        html += `
+                <hr>
+
+                <h4>Підстава розрахунку</h4>
+
+                <p>${explanation}</p>
+
+                <hr>
+
+                <h4>Податкові бази</h4>
+
+                <p>
+                    База для нарахування мита:
+                    <strong>${formatNumber(dutyBaseEur)} EUR</strong>
+                </p>
+
+                <p>
+                    База ПДВ без урахування мита:
+                    <strong>${formatNumber(pureVatBaseEur)} EUR</strong>
+                </p>
+        `;
+
+        if (totalPaymentUah !== null) {
+
+            html += `
+                <hr>
+
+                <h4>Митні платежі</h4>
+
+                <p>
+                    Ввізне мито (10%):
+                    <strong>${formatMoney(dutyUah)}</strong>
+                </p>
+
+                <p>
+                    База ПДВ у гривнях, включно з митом:
+                    <strong>${formatMoney(vatBaseUah)}</strong>
+                </p>
+
+                <p>
+                    ПДВ (20%):
+                    <strong>${formatMoney(vatUah)}</strong>
+                </p>
+
+                <hr>
+
+                <h3>
+                    Загальна сума:
+                    ${formatMoney(totalPaymentUah)}
+                </h3>
+            `;
+
+        } else {
+
+            html += `
+                <div class="result-warning">
+                    <p>
+                        Курс EUR НБУ недоступний. Тому розрахунок
+                        митних платежів у гривнях не виконано.
+                    </p>
+                </div>
+            `;
+        }
+
+        if (totalPaymentEur !== null) {
+
+            html += `
+                <p class="secondary-result">
+                    Довідковий еквівалент платежів:
+                    ${formatMoney(dutyEur, 'EUR')} мита +
+                    ${formatMoney(vatEur, 'EUR')} ПДВ =
+                    <strong>
+                        ${formatMoney(totalPaymentEur, 'EUR')}
+                    </strong>
+                </p>
+
+                <p class="small-note">
+                    Євровий еквівалент є орієнтовним.
+                    Основний розрахунок митних платежів здійснюється у гривнях.
+                </p>
+            `;
+        }
+
+        html += `
+                <div class="result-warning">
+                    <p>
+                        <strong>Зверніть увагу:</strong>
+                        розрахунок є попереднім та інформаційним.
+                        Для митного оформлення застосовуються фактичні
+                        відомості про товари, документи та курси валют,
+                        визначені законодавством на відповідну дату.
+                    </p>
+                </div>
+
+            </div>
+        `;
+
+        resultDiv.innerHTML = html;
+    }
+
+
+    // =========================================================
+    // 10. ОЧИЩЕННЯ ФОРМИ
+    // =========================================================
+
+    function clearForm() {
+
+        // Скидаємо збережені відповіді перед очищенням.
+
+        savedAnswers = null;
+
+        form.reset();
+
+        resultDiv.innerHTML = '';
+
+        synchronizeEntryCriteria();
+        updateFormVisibility();
+        updateRateInformation();
+    }
+
+
+    // =========================================================
+    // 11. КНОПКА ОЧИЩЕННЯ
+    // =========================================================
+
+    if (
+        form &&
+        !document.getElementById('clearFormButton')
+    ) {
+        const clearButton = document.createElement('button');
+
+        clearButton.type = 'button';
+        clearButton.id = 'clearFormButton';
+        clearButton.textContent = 'Очистити форму';
+        clearButton.className = 'clear-form-button';
+
+        clearButton.addEventListener('click', clearForm);
+
+        form.appendChild(clearButton);
+    }
+
+
+    // =========================================================
+    // 12. ОБРОБНИКИ ПОДІЙ
+    // =========================================================
+
+    if (form) {
+
+        form.addEventListener('submit', function (event) {
+            event.preventDefault();
+
+            updateFormVisibility();
+            calculateDutyAndVAT();
+        });
+
+        form.addEventListener('change', function (event) {
+
+            if (
+                event.target.name === 'entryType' ||
+                event.target.name === 'isFirstEntry'
+            ) {
+                updateFormVisibility();
+                calculateDutyAndVAT();
+                return;
+            }
+
+            if (
+                event.target.name === 'entryFrequency' ||
+                event.target.name === 'stayedLessThan24h'
+            ) {
+                calculateDutyAndVAT();
+                return;
+            }
+
+            if (
+                event.target === currencySelect ||
+                event.target === valueInput ||
+                event.target === weightInput
+            ) {
+                updateFormVisibility();
+                calculateDutyAndVAT();
+            }
+        });
+
+        form.addEventListener('input', function (event) {
+
+            if (
+                event.target === valueInput ||
+                event.target === weightInput
+            ) {
+                updateFormVisibility();
+                calculateDutyAndVAT();
+            }
+        });
+    }
+
+    if (currencySelect) {
+        currencySelect.addEventListener(
+            'change',
+            function () {
+                updateFormVisibility();
+                calculateDutyAndVAT();
+            }
+        );
+    }
+
+
+    // =========================================================
+    // 13. ПОЧАТКОВА ІНІЦІАЛІЗАЦІЯ
+    // =========================================================
+
+    // Спочатку завантажуємо кешовані курси.
+    // Це дозволяє працювати без доступу до мережі.
+
+    loadCachedRates();
+
+    updateRateInformation();
     updateFormVisibility();
+    // Потім намагаємося отримати актуальні курси НБУ.
+    fetchNBURates();
+    // =========================================================
+    // 14. РЕЄСТРАЦІЯ SERVICE WORKER
+    // =========================================================
+    if ('serviceWorker' in navigator) {
+        window.addEventListener('load', function () {
+            navigator.serviceWorker
+                .register('./pwabuilder-sw.js')
+
+                .then(function (registration) {
+                    console.log(
+                        'Service Worker зареєстровано:',
+                        registration.scope
+                    );
+                })
+                .catch(function (error) {
+                    console.warn(
+                        'Помилка реєстрації Service Worker:',
+                        error
+                    );
+                });
+        });
+    }
 });
