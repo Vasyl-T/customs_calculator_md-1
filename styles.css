@@ -1,3 +1,4 @@
+/* ===== Базові стилі ===== */
 body {
     font-family: Arial, sans-serif;
     margin: 0;
@@ -10,51 +11,6 @@ body {
     max-width: 1200px;
     margin: 0 auto;
     padding: 0 20px;
-    
-}
-
-header {
-    background-color: #ffffff;
-    padding: 20px 0;
-    box-shadow: 0 2px 4px rgba(0,0,0,0.1);
-    background-color: #004c8c;
-}
-
-header .container {
-    display: flex;
-    align-items: center;
-}
-
-.logo {
-    height: 60px;
-    margin-right: 20px;
-}
-
-h1 {
-    font-size: 15px;
-    color: #f4f4f4;
-    margin: 0;
-    margin-top: 45px;
-}
-
-nav {
-    background-color: #005ca9;
-}
-
-nav ul {
-    list-style-type: none;
-    padding: 0;
-    margin: 0;
-    display: flex;
-}
-
-nav ul li {
-    padding: 15px 20px;
-}
-
-nav ul li a {
-    color: #ffffff;
-    text-decoration: none;
 }
 
 main {
@@ -71,54 +27,231 @@ h3 {
     text-align: center;
 }
 
+.hidden {
+    display: none;
+}
+
+/* ===== Шапка сторінки ===== */
+.site-header {
+    background: linear-gradient(135deg, #1e3c72 0%, #2a5298 100%);
+    color: #fff;
+    padding: 22px 20px;
+    border-radius: 10px;
+    text-align: center;
+    margin-bottom: 20px;
+    box-shadow: 0 4px 8px rgba(0, 0, 0, 0.15);
+}
+
+.site-header h1 {
+    margin: 0;
+    font-size: 1.6rem;
+    font-weight: 700;
+    line-height: 1.25;
+    color: #fff;
+}
+
+.site-header .badge {
+    display: inline-block;
+    margin-top: 12px;
+    background: rgba(255, 255, 255, 0.2);
+    padding: 4px 12px;
+    border-radius: 15px;
+    font-size: 0.75rem;
+    font-weight: 700;
+    letter-spacing: 0.5px;
+}
+
+.site-header .author {
+    margin-top: 10px;
+    font-size: 0.85rem;
+    color: #d4e3f5;
+}
+
+.scope-note {
+    background: #eaf1fb;
+    border-left: 4px solid #2a5298;
+    border-radius: 6px;
+    padding: 12px 14px;
+    margin-bottom: 20px;
+    font-size: 0.92rem;
+    line-height: 1.5;
+}
+
+.scope-note p {
+    margin: 0 0 6px;
+}
+
+.scope-note p:last-child {
+    margin-bottom: 0;
+}
+
+/* ===== Форма ===== */
 .calculator-container {
     background-color: #ffffff;
     padding: 30px;
     border-radius: 5px;
-    box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+    box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
 }
 
 .form-group {
     margin-bottom: 20px;
 }
 
+fieldset.form-group {
+    border: 0;
+    padding: 0;
+    margin-left: 0;
+    margin-right: 0;
+    min-width: 0;
+}
+
+fieldset.form-group legend {
+    padding: 0;
+    font-weight: bold;
+    margin-bottom: 8px;
+}
+
 label {
     display: block;
-    margin-bottom: 5px;
+    margin-bottom: 6px;
     font-weight: bold;
 }
 
-input[type="number"] {
-    width: 100%;
-    padding: 10px;
-    border: 1px solid #ddd;
-    border-radius: 4px;
+.hint {
+    display: block;
+    margin-top: 6px;
+    font-size: 0.85rem;
+    color: #555;
+    line-height: 1.4;
 }
 
+/* Поле вартості та валюта в одному рядку */
+.row {
+    display: flex;
+    gap: 12px;
+    align-items: flex-start;
+}
+
+.row .grow {
+    flex: 1;
+    min-width: 0;
+}
+
+.row .currency-col {
+    flex: 0 0 140px;
+}
+
+/* Усі поля однакової висоти й ширини */
+input[type="text"],
+input[type="number"],
+select {
+    display: block;
+    width: 100%;
+    height: 48px;
+    padding: 0 12px;
+    font-size: 16px;
+    font-family: inherit;
+    color: #333;
+    background-color: #fff;
+    border: 1px solid #8a97a6;
+    border-radius: 8px;
+    box-sizing: border-box;
+}
+
+input[type="text"]:focus-visible,
+input[type="number"]:focus-visible,
+select:focus-visible,
+button:focus-visible {
+    outline: 3px solid #7aa7ff;
+    outline-offset: 2px;
+}
+
+/* ===== Радіокнопки у вигляді кнопок-перемикачів ===== */
 .radio-group {
     display: flex;
     flex-wrap: wrap;
-    gap: 10px;
+    gap: 8px;
+    position: relative;
 }
 
 .radio-group input[type="radio"] {
-    margin-right: 5px;
+    position: absolute;
+    opacity: 0;
+    width: 1px;
+    height: 1px;
 }
 
+.radio-group label {
+    flex: 1 1 140px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 48px;
+    margin: 0;
+    padding: 8px 14px;
+    text-align: center;
+    font-weight: 600;
+    background-color: #fff;
+    border: 2px solid #8a97a6;
+    border-radius: 10px;
+    cursor: pointer;
+}
+
+.radio-group input:checked + label {
+    background-color: #005ca9;
+    border-color: #005ca9;
+    color: #fff;
+}
+
+.radio-group input:focus-visible + label {
+    outline: 3px solid #7aa7ff;
+    outline-offset: 2px;
+}
+
+.radio-group input:disabled + label {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+/* ===== Кнопки ===== */
 button {
+    font-family: inherit;
+    cursor: pointer;
+}
+
+#customsDutyForm > button {
+    display: block;
+    width: 100%;
+    min-height: 48px;
+    margin: 14px 0 0;
+    padding: 10px 20px;
+    font-size: 16px;
+    font-weight: 600;
+    border-radius: 10px;
+}
+
+#customsDutyForm > button[type="submit"] {
     background-color: #005ca9;
     color: #ffffff;
-    padding: 10px 20px;
-    border: none;
-    border-radius: 4px;
-    cursor: pointer;
-    font-size: 16px;
+    border: 2px solid #005ca9;
 }
 
-button:hover {
+#customsDutyForm > button[type="submit"]:hover {
     background-color: #004c8c;
+    border-color: #004c8c;
 }
 
+#customsDutyForm > #clearFormButton {
+    background-color: #ffffff;
+    color: #005ca9;
+    border: 2px solid #005ca9;
+}
+
+#customsDutyForm > #clearFormButton:hover {
+    background-color: #eaf1fb;
+}
+
+/* ===== Результат ===== */
 #result {
     margin-top: 20px;
     padding: 20px;
@@ -126,41 +259,89 @@ button:hover {
     border-radius: 4px;
 }
 
+#result:empty {
+    display: none;
+}
+
 #result h3 {
     color: #005ca9;
     margin-top: 0;
 }
 
-.hidden {
-    display: none;
+#result h4 {
+    margin: 12px 0 6px;
 }
 
+.rate-information {
+    margin-top: 14px;
+    font-size: 0.9rem;
+    color: #445;
+}
+
+.result-warning {
+    background-color: #fff7e6;
+    border-left: 4px solid #faad14;
+    border-radius: 4px;
+    padding: 10px 12px;
+    margin: 12px 0;
+    font-size: 0.9rem;
+    line-height: 1.5;
+}
+
+.secondary-result {
+    margin-top: 12px;
+}
+
+.small-note {
+    font-size: 0.85rem;
+    color: #555;
+}
+
+.error {
+    color: #b42318;
+    font-weight: bold;
+}
+
+/* ===== Підвал ===== */
 footer {
     background-color: #004c8c;
     color: #ffffff;
     padding: 20px 0;
     text-align: center;
 }
-footer.p {
+
+.site-footer {
+    margin-top: 30px;
+    padding-top: 15px;
+    border-top: 1px solid rgba(255, 255, 255, 0.3);
+    font-size: 12px;
+    line-height: 1.5;
     color: #f4f4f4;
 }
 
-@media (max-width: 768px) {
-    header .container {
-        flex-direction: column;
-        text-align: center;
+.site-footer p {
+    color: #f4f4f4;
+}
+
+/* ===== Мобільні пристрої ===== */
+@media (max-width: 600px) {
+    .container {
+        padding: 0 12px;
     }
 
-    .logo {
-        margin-right: 0;
-        margin-bottom: 10px;
+    main {
+        padding: 20px 0;
     }
 
-    nav ul {
-        flex-direction: column;
+    .calculator-container {
+        padding: 18px;
     }
 
-    nav ul li {
-        text-align: center;
+    .site-header h1 {
+        font-size: 1.35rem;
+    }
+
+    .row .currency-col {
+        flex-basis: 130px;
     }
 }
