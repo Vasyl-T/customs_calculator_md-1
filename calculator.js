@@ -476,24 +476,6 @@ document.addEventListener('DOMContentLoaded', function () {
         setRadioDisabled('stayedLessThan24h', false);
     }
 }
-        // Питання відображаються лише тоді,
-        // коли відповідні критерії можуть впливати на розрахунок.
-
-        showElement(additionalQuestions, criteriaRelevant);
-        showElement(isFirstEntryGroup, criteriaRelevant);
-
-        showElement(
-            entryFrequencyGroup,
-            criteriaRelevant && !airEntry
-        );
-
-        showElement(
-            stayedLessThan24hGroup,
-            criteriaRelevant && !airEntry
-        );
-
-        synchronizeEntryCriteria();
-    }
     
 
     // =========================================================
@@ -1227,10 +1209,20 @@ document.addEventListener('DOMContentLoaded', function () {
 
     // Спочатку завантажуємо кешовані курси.
     // Це дозволяє працювати без доступу до мережі.
-
     loadCachedRates();
 
     updateRateInformation();
+        const p = new URLSearchParams(location.search);
+            if (p.has('entry')) {
+                setRadioValue('entryType', p.get('entry'));
+                if (Number(p.get('value')) > 0) valueInput.value = p.get('value');
+                if (Number(p.get('weight')) > 0) weightInput.value = p.get('weight');
+                if (currencySelect) currencySelect.value = 'EUR';
+                const last = p.get('last');
+                setRadioValue('isFirstEntry', last === 'lt24' ? 'no' : 'yes');
+                setRadioValue('entryFrequency', last === 'never' ? 'less' : 'more');
+                setRadioValue('stayedLessThan24h', p.get('lt24abroad') === '1' ? 'yes' : 'no');
+            }
     updateFormVisibility();
     // Потім намагаємося отримати актуальні курси НБУ.
     fetchNBURates();
