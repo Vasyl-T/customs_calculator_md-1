@@ -28,6 +28,7 @@ document.addEventListener('DOMContentLoaded', function () {
     const LAND_LIMIT_KG = 50;
     const VAT_SPECIAL_LIMIT_EUR = 50;
     const BUSINESS_CLEARANCE_LIMIT_EUR = 10000;
+    const weightGroup = document.getElementById('weightGroup');
 
     let nbuRates = null;
     let rateSource = 'none'; // live | cache | none
@@ -409,36 +410,72 @@ document.addEventListener('DOMContentLoaded', function () {
     // 6. ВІДОБРАЖЕННЯ ПИТАНЬ
     // =========================================================
 
-    function updateFormVisibility() {
-        const airEntry = isAirEntry();
+   function updateFormVisibility() {
+    const airEntry = isAirEntry();
 
-        const value = getNumericValue(valueInput);
-        const weight = getNumericValue(weightInput);
-        const currency = currencySelect
-            ? currencySelect.value
-            : 'EUR';
+    const value = getNumericValue(valueInput);
+    const weight = getNumericValue(weightInput);
+    const currency = currencySelect
+        ? currencySelect.value
+        : 'EUR';
 
-        const valueEur = getValueInEur(value, currency);
+    const valueEur = getValueInEur(value, currency);
 
-        const comparisonValueEur = Number.isFinite(valueEur)
-            ? roundToCents(valueEur)
-            : NaN;
+    const validValue = Number.isFinite(valueEur) && valueEur > 0;
+    const validWeight = Number.isFinite(weight) && weight > 0;
 
-        let criteriaRelevant = false;
+    // Поле ваги потрібне тільки для наземного/водного переміщення.
+    showElement(weightGroup, !airEntry);
 
-        if (Number.isFinite(comparisonValueEur)) {
-            if (airEntry) {
-                criteriaRelevant =
-                    comparisonValueEur <= AIR_LIMIT_EUR;
-            } else {
-                criteriaRelevant =
-                    Number.isFinite(weight) &&
-                    weight > 0 &&
-                    comparisonValueEur <= LAND_LIMIT_EUR &&
-                    weight <= LAND_LIMIT_KG;
-            }
+    let firstEntryRelevant = false;
+    let landCriteriaRelevant = false;
+
+    if (validValue) {
+        if (airEntry) {
+            firstEntryRelevant = valueEur <= AIR_LIMIT_EUR;
+        } else if (validWeight) {
+            landCriteriaRelevant =
+                valueEur <= LAND_LIMIT_EUR &&
+                weight <= LAND_LIMIT_KG;
+
+            firstEntryRelevant = landCriteriaRelevant;
         }
+    }
 
+    // Загальний контейнер питань.
+    showElement(
+        additionalQuestions,
+        firstEntryRelevant
+    );
+
+    // Перший в'їзд: потрібен для обох типів пунктів,
+    // але тільки в межах відповідних лімітів.
+    showElement(
+        isFirstEntryGroup,
+        firstEntryRelevant
+    );
+
+    // Критерії 24/72 потрібні тільки для наземного/водного пункту.
+    showElement(
+        entryFrequencyGroup,
+        landCriteriaRelevant
+    );
+
+    showElement(
+        stayedLessThan24hGroup,
+        landCriteriaRelevant
+    );
+
+    // Синхронізація тільки тоді, коли перший в'їзд релевантний.
+    if (firstEntryRelevant) {
+        synchronizeEntryCriteria();
+    } else {
+        // Не змінюємо відповіді користувача,
+        // але не залишаємо приховані поля заблокованими.
+        setRadioDisabled('entryFrequency', false);
+        setRadioDisabled('stayedLessThan24h', false);
+    }
+}
         // Питання відображаються лише тоді,
         // коли відповідні критерії можуть впливати на розрахунок.
 
@@ -457,12 +494,57 @@ document.addEventListener('DOMContentLoaded', function () {
 
         synchronizeEntryCriteria();
     }
-
+    
 
     // =========================================================
     // 7. РОЗРАХУНОК ПОДАТКОВИХ БАЗ
     // =========================================================
+    function validateEntryAnswers() {
+    const airEntry = isAirEntry();
 
+    const value = getNumericValue(valueInput);
+    const weight = getNumericValue(weightInput);
+    const currency = currencySelect.value;
+
+    const valueEur = getValueInEur(value, currency);
+
+    if (!Number.isFinite(valueEur) || valueEur <= 0) {
+        return 'Вкажіть коректну фактурну вартість товарів.';
+    }
+
+    if (airEntry) {
+        if (valueEur <= AIR_LIMIT_EUR) {
+            if (getRadioValue('isFirstEntry') === null) {
+                return 'Вкажіть, чи це ваш перший в’їзд в Україну протягом доби.';
+            }
+        }
+
+        return null;
+    }
+
+    if (!Number.isFinite(weight) || weight <= 0) {
+        return 'Вкажіть вагу товарів більше нуля.';
+    }
+
+    if (
+        valueEur <= LAND_LIMIT_EUR &&
+        weight <= LAND_LIMIT_KG
+    ) {
+        if (getRadioValue('isFirstEntry') === null) {
+            return 'Вкажіть, чи це ваш перший в’їзд в Україну протягом доби.';
+        }
+
+        if (getRadioValue('stayedLessThan24h') === null) {
+            return 'Вкажіть, чи перебували ви за межами України менше ніж 24 години.';
+        }
+
+        if (getRadioValue('entryFrequency') === null) {
+            return 'Вкажіть частоту в’їзду протягом 72 годин.';
+        }
+    }
+
+    return null;
+}
     function calculateTaxBases(
         valueEur,
         comparisonValueEur,
@@ -717,6 +799,15 @@ document.addEventListener('DOMContentLoaded', function () {
         // Точне valueEur зберігається для обчислення податкових баз.
 
         const comparisonValueEur = roundToCents(valueEur);
+        
+        //Перевірка обов'язкових відповідей
+        //Якщо відповіді ще не заповнені, автоматичний розрахунок не виконується
+        const validationError = validateEntryAnswers();
+            if (validationError) {
+                resultDiv.innerHTML = '';
+                updateRateInformation();
+                return;
+            }
 
         // -----------------------------------------------------
         // 8.1. Понад 10 000 EUR
@@ -1070,6 +1161,11 @@ document.addEventListener('DOMContentLoaded', function () {
             event.preventDefault();
 
             updateFormVisibility();
+            const validationError = validateEntryAnswers();
+                if (validationError) {
+                    resultDiv.innerHTML = `<p class="error">${validationError}</p>`;
+                    return;
+                }
             calculateDutyAndVAT();
         });
 
